@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<!-- 视口配置：让页面在移动端也能正常显示 -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>番茄钟</title>
+
+<!-- ============================================================
+  番茄钟 (Pomodoro Timer) - 完整代码逻辑说明
+  ============================================================
+
+  【整体架构】
+  这是一个单文件 HTML 应用，包含 HTML（结构）、CSS（样式）、JavaScript（逻辑）三部分。
+  无需任何外部依赖，用浏览器直接打开即可使用。
+
+  【番茄工作法简介】
+  番茄工作法是一种时间管理方法：
+  - 专注工作 25 分钟（一个"番茄"）
+  - 休息 5 分钟（短休息）
+  - 每完成 4 个番茄后，休息 15 分钟（长休息）
+
+  【核心功能】
+  1. 三种计时模式：工作(25分钟) / 短休息(5分钟) / 长休息(15分钟)
+  2. 环形进度条可视化倒计时
+  3. 开始/暂停/重置/跳过 四个操作
+  4. 计时结束时发出提示音 + 桌面通知
+  5. 番茄完成计数（小圆点记录）
+  6. 键盘快捷键：空格(开始/暂停) R(重置) 1/2/3(切换模式)
+  ============================================================ -->
+
+<style>
+  /* ============================================================
+     CSS 变量（自定义属性）—— 统一管理颜色主题
+     用 :root 定义全局变量，方便后续换肤或调整配色
+     ============================================================ */
+  :root {
+    --bg: #1a1a2e;          /* 页面背景色：深蓝黑色，护眼且现代 */
+    --surface: #16213e;      /* 卡片/按钮表面色：稍亮的深蓝 */
+    --work: #e94560;         /* 工作模式主色调：活力红/粉 */
+    --break: #0f3460;        /* 休息模式色（备用） */
+    --text: #eee;            /* 主文字颜色：浅灰白 */
+    --muted: #888;           /* 次要文字颜色：灰色 */
+    --ring-bg: #2a2a4a;      /* 环形进度条的背景轨道色 */
+  }
+
+  /* 全局重置：清除浏览器默认边距，统一盒模型 */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  /* ============================================================
+     Body 布局 - 居中容器
+     使用 Flexbox 让 .container 在页面正中央显示
+     min-height: 100vh 保证内容即使很少也占满整个屏幕高度
+     user-select: none 禁止文字选中，避免双击计时器时出现选中蓝底
+     ============================================================ */
+  body {
+    font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Segoe UI', system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    justify-content: center;   /* 水平居中 */
+    align-items: center;       /* 垂直居中 */
+    min-height: 100vh;         /* 最小高度=整个视口高度 */
+    user-select: none;         /* 禁止选中文字 */
+    -webkit-user-select: none; /* Safari/旧版Chrome兼容 */
+  }
+
+  /* 主容器：限制最大宽度，内容居中 */
+  .container {
+    text-align: center;
+    padding: 2rem;             /* rem 相对于根元素字体大小，2rem≈32px */
+    max-width: 420px;
+    width: 100%;
+  }
+
+  /* 标题样式 */
+  h1 {
+    font-size: 1.6rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;    /* 字间距，让标题看起来更舒展 */
+    margin-bottom: 1.8rem;
+    color: #e94560;            /* 标题用主题红色 */
+  }
+
+  /* 标题中 "钟" 字用白色，形成双色效果：🍅 番茄（红）+ 钟（白） */
+  h1 span { color: #fff; }
+
+  /* ============================================================
+     模式切换标签页 (Tabs)
+     三个按钮组成一个切换栏，用 flex 布局平分空间
+     gap: 6px 控制按钮之间的间距
+     ============================================================ */
+  .tabs {
+    display: flex;
+    gap: 6px;
+    background: var(--surface);
+    border-radius: 28px;       /* 大圆角，形成药丸形状 */
+    padding: 4px;              /* 内边距让内部按钮不会贴边 */
+    margin-bottom: 2rem;
+  }
+
+  /* 单个标签按钮的默认样式 */
+  .tab {
+    flex: 1;                   /* 三个按钮平均分配宽度 */
+    padding: 10px 0;
+    border-radius: 24px;
+    border: none;
+    background: transparent;   /* 默认透明背景 */
+    color: var(--muted);       /* 未选中时文字灰色 */
+    font-size: 0.9rem;
+    cursor: pointer;
+    transition: all 0.25s;     /* 所有属性变化都有 0.25s 过渡动画 */
+    font-weight: 500;
+  }
+
+  /* 工作模式被选中时：红色背景 */
+  .tab.active {
+    background: var(--work);
+    color: #fff;
+  }
+
+  /* 休息模式被选中时：蓝色背景 */
+  .tab.break-active {
+    background: #4a90d9;
+    color: #fff;
+  }
+
+  /* ============================================================
+     环形进度条区域
+     使用 SVG 画圆，配合 CSS 实现倒计时环
+     外层容器用 relative 定位，内部时间文字用 absolute 居中
+     ============================================================ */
+  .ring-container {
+    position: relative;
+    width: 260px;
+    height: 260px;
+    margin: 0 auto 2rem;       /* 上下0，左右auto=水平居中 */
+  }
+
+  /* 环形背景轨道（灰色底层） */
+  .ring-bg {
+    fill: none;                /* SVG 圆形不填充 */
+    stroke: var(--ring-bg);    /* 描边颜色 */
+    stroke-width: 8;           /* 线条粗细 8px */
+  }
+
+  /* 环形进度条（彩色前景层） */
+  .ring-progress {
+    fill: none;
+    stroke: var(--work);       /* 默认使用工作模式红色 */
+    stroke-width: 8;
+    stroke-linecap: round;     /* 线条端点圆角 */
+    transform: rotate(-90deg); /* 旋转-90度，让进度从12点方向开始 */
+    transform-origin: center;  /* 旋转中心在SVG中心点 */
+    transition: stroke-dashoffset 0.3s linear; /* 进度变化有平滑过渡 */
+  }
+
+  /* 休息模式下进度条变蓝色 */
+  .ring-progress.break-mode {
+    stroke: #4a90d9;
+  }
+
+  /* 时间数字显示 */
+  .time-display {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%); /* 绝对定位 + transform 实现完美居中 */
+    font-size: 4rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums; /* 等宽数字，防止数字变化时宽度跳动 */
+    font-family: 'SF Mono', 'Cascadia Code', 'Consolas', monospace; /* 等宽字体 */
+    letter-spacing: 0.02em;
+  }
+
+  /* ============================================================
+     控制按钮区
+     三个圆形按钮：重置 / 开始暂停 / 跳过
+     ============================================================ */
+  .controls {
+    display: flex;
+    gap: 12px;
+    justify-content: center;
+    margin-bottom: 1.5rem;
+  }
+
+  /* 通用按钮样式：圆形 */
+  .btn {
+    width: 52px; height: 52px;
+    border-radius: 50%;        /* 50% 圆角 = 正圆形 */
+    border: none;
+    font-size: 1.3rem;
+    cursor: pointer;
+    transition: all 0.2s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface);
+    color: #fff;
+  }
+
+  /* 按钮悬停：亮度提升 + 微微放大 */
+  .btn:hover { filter: brightness(1.2); transform: scale(1.05); }
+  /* 按钮按下：微微缩小，产生"按压"反馈 */
+  .btn:active { transform: scale(0.95); }
+
+  /* 开始按钮比两侧按钮更大，更突出 */
+  .btn-start {
+    width: 64px; height: 64px;
+    background: var(--work);
+    font-size: 1.6rem;
+  }
+
+  /* ============================================================
+     番茄计数区
+     ============================================================ */
+  .sessions {
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+
+  .sessions strong { color: var(--text); font-size: 1.1rem; }
+
+  /* 完成番茄的小圆点容器 */
+  .dots {
+    display: flex;
+    gap: 6px;
+    justify-content: center;
+    margin-top: 8px;
+    flex-wrap: wrap;           /* 数量多时自动换行 */
+  }
+
+  /* 单个小圆点：默认灰色（未完成） */
+  .dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--ring-bg);
+    transition: background 0.3s;
+  }
+
+  /* 已完成的圆点：红色实心 */
+  .dot.done { background: var(--work); }
+
+  /* ============================================================
+     Toast 提示框
+     从屏幕顶部滑入的临时通知
+     初始位置在屏幕上方外面（translateY(-120px)），
+     添加 .show 类后滑入视野
+     ============================================================ */
+  .toast {
+    position: fixed;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-120px); /* 水平居中 + 藏在上方 */
+    background: var(--work);
+    color: #fff;
+    padding: 12px 28px;
+    border-radius: 24px;
+    font-weight: 600;
+    font-size: 0.95rem;
+    /* cubic-bezier 弹性缓动：先冲过头再回弹，有弹跳效果 */
+    transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    z-index: 100;              /* 确保在最上层 */
+    pointer-events: none;      /* 不响应鼠标事件，避免遮挡下方按钮 */
+  }
+
+  /* 显示状态：滑入到正常位置 */
+  .toast.show { transform: translateX(-50%) translateY(0); }
+
+  /* 键盘快捷键提示 */
+  .shortcuts {
+    margin-top: 1.5rem;
+    font-size: 0.75rem;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+</style>
+</head>
+<body>
+
+<!-- ============================================================
+  HTML 结构
+  从上到下依次为：
+  1. Toast 提示框（全局浮动）
+  2. 标题
+  3. 模式切换标签
+  4. 环形计时器（SVG + 时间文字）
+  5. 控制按钮
+  6. 番茄计数 + 圆点指示器
+  7. 快捷键提示
+  ============================================================ -->
+
+<!-- Toast 通知：初始隐藏，计时完成时弹出 -->
+<div class="toast" id="toast"></div>
+
+<div class="container">
+  <!-- 标题：🍅 是 emoji，<span> 让"钟"字变白色 -->
+  <h1>🍅 番茄<span>钟</span></h1>
+
+  <!-- 模式切换标签页：三个按钮，点击调用 setMode() 切换模式 -->
+  <div class="tabs">
+    <button class="tab active" onclick="setMode('work')">🎯 专注 25 分</button>
+    <button class="tab" onclick="setMode('shortBreak')">☕ 短休息 5 分</button>
+    <button class="tab" onclick="setMode('longBreak')">🌿 长休息 15 分</button>
+  </div>
+
+  <!-- ============================================================
+     环形计时器
+     SVG 画了两个圆：
+     - ring-bg: 底层灰色轨道（始终完整显示）
+     - ring-progress: 上层彩色进度（通过 stroke-dashoffset 控制显示长度）
+
+     原理说明：
+     - 圆半径 r=120，周长 = 2π×120 ≈ 753.98
+     - stroke-dasharray: 753.98 表示虚线模式：画753.98px实线，再画753.98px空白
+     - stroke-dashoffset: 控制虚线偏移量
+       - 0 = 完整圆形（实线完全显示）
+       - 753.98 = 完全空白（进度归零）
+     - 因此倒计时就是逐步增大 dashoffset 值
+     - transform: rotate(-90deg) 让起点从12点方向开始（默认从3点方向）
+     ============================================================ -->
+  <div class="ring-container">
+    <svg viewBox="0 0 260 260" width="260" height="260">
+      <!-- 背景轨道 -->
+      <circle class="ring-bg" cx="130" cy="130" r="120"/>
+      <!-- 进度环：初始 dashoffset=0 表示满圆 -->
+      <circle class="ring-progress" id="ring" cx="130" cy="130" r="120"
+        stroke-dasharray="753.98" stroke-dashoffset="0"/>
+    </svg>
+    <!-- 时间文字：绝对定位在环形中央 -->
+    <div class="time-display" id="timer">25:00</div>
+  </div>
+
+  <!-- 控制按钮区 -->
+  <div class="controls">
+    <button class="btn" onclick="reset()" title="重置">🔄</button>
+    <button class="btn btn-start" id="startBtn" onclick="toggle()" title="开始 / 暂停">▶</button>
+    <button class="btn" onclick="skip()" title="跳过">⏭</button>
+  </div>
+
+  <!-- 番茄计数区 -->
+  <div class="sessions">
+    已完成 <strong id="count">0</strong> 个番茄
+    <!-- 小圆点容器：动态生成 -->
+    <div class="dots" id="dots"></div>
+  </div>
+
+  <!-- 键盘快捷键提示 -->
+  <p class="shortcuts">空格：开始/暂停 · R：重置 · 1/2/3：切换模式</p>
+</div>
+
+<!-- ============================================================
+  JavaScript 逻辑部分
+  所有核心功能都在此实现
+  ============================================================ -->
+<script>
+// ============================================================
+// 1. 常量与配置
+// ============================================================
+
+/**
+ * MODES - 三种计时模式配置
+ * 每个模式包含：
+ *   - label: 标签页显示文字
+ *   - minutes: 计时分钟数
+ *   - color: 对应的主题色
+ */
+const MODES = {
+  work:       { label: '🎯 专注 25 分', minutes: 25, color: '#e94560' },
+  shortBreak: { label: '☕ 短休息 5 分', minutes: 5,  color: '#4a90d9' },
+  longBreak:  { label: '🌿 长休息 15 分', minutes: 15, color: '#4a90d9' },
+};
+
+/**
+ * CIRCUMFERENCE - SVG 圆的周长
+ * 公式：2 × π × 半径(120) ≈ 753.9822
+ * 该值用于 stroke-dasharray 和 stroke-dashoffset，
+ * 控制环形进度条的显示长度
+ */
+const CIRCUMFERENCE = 2 * Math.PI * 120; // ≈ 753.98
+
+// ============================================================
+// 2. DOM 元素引用（缓存常用元素，避免重复查询）
+// ============================================================
+const ring = document.getElementById('ring');         // 环形进度条元素
+const timerEl = document.getElementById('timer');     // 时间显示文字
+const startBtn = document.getElementById('startBtn'); // 开始/暂停按钮
+const countEl = document.getElementById('count');     // 番茄完成数量
+const dotsEl = document.getElementById('dots');       // 小圆点容器
+const toast = document.getElementById('toast');       // Toast 提示框
+
+// ============================================================
+// 3. 状态变量
+// ============================================================
+
+/** mode - 当前模式：'work' | 'shortBreak' | 'longBreak' */
+let mode = 'work';
+
+/** totalSeconds - 当前模式的总秒数（如工作模式 = 25 × 60 = 1500秒） */
+let totalSeconds = MODES[mode].minutes * 60;
+
+/** remaining - 剩余秒数，倒计时的核心变量，每秒减1 */
+let remaining = totalSeconds;
+
+/** intervalId - setInterval 返回的 ID，用于清除定时器 */
+let intervalId = null;
+
+/** running - 计时器是否正在运行 */
+let running = false;
+
+/** sessions - 已完成的番茄总数（只统计工作模式完成的次数） */
+let sessions = 0;
+
+// ============================================================
+// 4. 音频函数 - 计时结束提示音
+// ============================================================
+
+/**
+ * beep() - 使用 Web Audio API 生成三段提示音
+ *
+ * 不需要任何音频文件，纯粹用代码合成声音：
+ * - 使用 OscillatorNode（振荡器）产生正弦波
+ * - 使用 GainNode（增益节点）控制音量衰减
+ * - 三段声音：880Hz(高) → 660Hz(中) → 1100Hz(更高)
+ * - 分别延迟 0ms、200ms、400ms 触发，形成"叮-叮-咚"的三连音
+ *
+ * AudioContext 是浏览器音频处理的核心对象，
+ * 相当于一个音频处理图的容器
+ */
+function beep() {
+  // 创建音频上下文（兼容旧版浏览器 webkitAudioContext）
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+
+  /**
+   * 播放第一声：880Hz 高音，持续 0.4 秒，立即播放
+   *
+   * 连接链路：
+   * OscillatorNode(振荡器) → GainNode(音量控制) → AudioContext.destination(扬声器)
+   */
+  const osc = ctx.createOscillator();    // 创建振荡器（声音源）
+  const gain = ctx.createGain();         // 创建增益节点（音量控制）
+  osc.connect(gain);                     // 振荡器 → 增益节点
+  gain.connect(ctx.destination);         // 增益节点 → 扬声器输出
+  osc.type = 'sine';                     // 波形类型：正弦波（最纯净的声音）
+  osc.frequency.setValueAtTime(880, ctx.currentTime); // 设置频率 880Hz
+  gain.gain.setValueAtTime(0.3, ctx.currentTime);     // 初始音量 30%
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4); // 0.4秒内指数衰减到接近0
+  osc.start(ctx.currentTime);            // 开始振荡
+  osc.stop(ctx.currentTime + 0.4);       // 0.4秒后停止
+
+  /**
+   * 播放第二声：660Hz 中音，延迟 200ms 触发
+   * setTimeout 确保与第一声有时间间隔
+   */
+  setTimeout(() => {
+    const osc2 = ctx.createOscillator();
+    const gain2 = ctx.createGain();
+    osc2.connect(gain2);
+    gain2.connect(ctx.destination);
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(660, ctx.currentTime);
+    gain2.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+    osc2.start(ctx.currentTime);
+    osc2.stop(ctx.currentTime + 0.4);
+  }, 200);
+
+  /**
+   * 播放第三声：1100Hz 更高音，延迟 400ms 触发
+   * 持续时间略长(0.6s)，形成上扬的结束感
+   */
+  setTimeout(() => {
+    const osc3 = ctx.createOscillator();
+    const gain3 = ctx.createGain();
+    osc3.connect(gain3);
+    gain3.connect(ctx.destination);
+    osc3.type = 'sine';
+    osc3.frequency.setValueAtTime(1100, ctx.currentTime);
+    gain3.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain3.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
+    osc3.start(ctx.currentTime);
+    osc3.stop(ctx.currentTime + 0.6);
+  }, 400);
+}
+
+// ============================================================
+// 5. UI 辅助函数
+// ============================================================
+
+/**
+ * showToast(msg) - 显示顶部滑入的 Toast 提示
+ *
+ * 工作原理：
+ * 1. 设置文字内容
+ * 2. 添加 .show 类 → CSS transition 触发了从 translateY(-120px) 到 translateY(0) 的动画
+ * 3. 2.2秒后移除 .show 类 → 自动滑回上方隐藏
+ *
+ * @param {string} msg - 要显示的提示文字
+ */
+function showToast(msg) {
+  toast.textContent = msg;                           // 设置提示文字
+  toast.classList.add('show');                       // 添加 show 类触发滑入动画
+  setTimeout(() => toast.classList.remove('show'), 2200); // 2.2秒后移除 show 类触发滑出
+}
+
+/**
+ * formatTime(s) - 将秒数格式化为 MM:SS 格式的字符串
+ *
+ * 例如：formatTime(65) → "01:05"
+ * padStart(2, '0') 保证数字至少2位，不足前面补0
+ *
+ * @param {number} s - 总秒数
+ * @returns {string} 格式化后的时间字符串 "MM:SS"
+ */
+function formatTime(s) {
+  const m = Math.floor(s / 60);                      // 计算分钟数（向下取整）
+  const sec = s % 60;                                // 计算余数秒数
+  return String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+}
+
+/**
+ * updateDisplay() - 更新页面上的计时器显示和环形进度条
+ *
+ * 这是每次倒计时变化时都要调用的核心渲染函数：
+ * 1. 更新时间文字（如 "24:59"）
+ * 2. 更新环形进度条的 stroke-dashoffset
+ *    - 进度 = remaining / totalSeconds（剩余时间占比）
+ *    - dashoffset = 周长 × (1 - 进度)
+ *    - 例如：刚开始时 remaining=totalSeconds，进度=1，dashoffset=0（满圆）
+ *    - 结束时 remaining=0，进度=0，dashoffset=周长（空圆）
+ */
+function updateDisplay() {
+  timerEl.textContent = formatTime(remaining);       // 更新时间文字
+  const progress = remaining / totalSeconds;          // 计算剩余比例 (0~1)
+  ring.style.strokeDashoffset = CIRCUMFERENCE * (1 - progress); // 更新环形进度
+}
+
+// ============================================================
+// 6. 模式切换
+// ============================================================
+
+/**
+ * setMode(m) - 切换到指定的计时模式
+ *
+ * 执行流程：
+ * 1. 如果正在计时，弹出确认对话框（防止误操作）
+ * 2. 重置所有状态变量
+ * 3. 更新标签页的激活样式
+ * 4. 更新进度环颜色（红色=工作，蓝色=休息）
+ * 5. 刷新页面显示
+ *
+ * @param {string} m - 模式名称：'work' | 'shortBreak' | 'longBreak'
+ */
+function setMode(m) {
+  // 如果正在运行中，先询问用户是否确认切换（切换会丢失当前进度）
+  if (running) {
+    if (!confirm('切换模式会重置当前计时，确定吗？')) return; // 用户取消则不切换
+  }
+
+  // 更新模式配置
+  mode = m;
+  totalSeconds = MODES[m].minutes * 60;  // 根据新模式设置总秒数
+  remaining = totalSeconds;              // 重置剩余时间为满值
+  running = false;                       // 停止运行状态
+  clearInterval(intervalId);             // 清除定时器
+  intervalId = null;
+  startBtn.textContent = '▶';            // 按钮恢复为播放图标
+
+  // 更新标签页样式：先清除所有标签的激活状态
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active', 'break-active'));
+
+  // 找到被点击的标签并添加对应的激活样式
+  const activeTab = document.querySelector(`.tab[onclick*="${m}"]`);
+  if (m === 'work') {
+    activeTab.classList.add('active');          // 工作模式：红色
+    ring.classList.remove('break-mode');        // 进度环恢复红色
+  } else {
+    activeTab.classList.add('break-active');    // 休息模式：蓝色
+    ring.classList.add('break-mode');           // 进度环变蓝色
+  }
+
+  updateDisplay();                   // 刷新显示
+  document.title = '🍅 番茄钟';       // 恢复页面标题
+}
+
+// ============================================================
+// 7. 计时控制 - 开始 / 暂停 / 重置 / 跳过
+// ============================================================
+
+/**
+ * toggle() - 切换运行/暂停状态
+ * 如果当前在运行则暂停，否则开始计时
+ * 由开始按钮和空格键触发
+ */
+function toggle() {
+  if (running) {
+    pause();   // 运行中 → 暂停
+  } else {
+    start();   // 已暂停 → 开始
+  }
+}
+
+/**
+ * start() - 开始倒计时
+ *
+ * 核心逻辑：
+ * 1. 如果剩余时间为0，重置为满值（防止从0开始倒计时）
+ * 2. 用 setInterval 每秒执行一次：
+ *    a. remaining--（剩余秒数减1）
+ *    b. 更新显示和页面标题
+ *    c. 如果 remaining ≤ 0，触发完成逻辑
+ *
+ * setInterval 返回值存到 intervalId，方便后续 clearInterval 停止
+ */
+function start() {
+  // 如果上次计时已经到0，重新开始时要重置
+  if (remaining <= 0) {
+    remaining = totalSeconds;
+    updateDisplay();
+  }
+
+  running = true;
+  startBtn.textContent = '⏸';                            // 按钮变为暂停图标
+  document.title = `${formatTime(remaining)} - 🍅 番茄钟`; // 页面标题显示倒计时
+
+  /**
+   * setInterval: 每隔 1000ms(1秒) 执行一次回调函数
+   * 返回一个数字 ID，用于后续清除
+   */
+  intervalId = setInterval(() => {
+    remaining--;                                         // 剩余秒数 -1
+    updateDisplay();                                     // 刷新界面
+    document.title = `${formatTime(remaining)} - 🍅 番茄钟`; // 更新标签页标题
+
+    // ============================================================
+    // 计时结束处理
+    // ============================================================
+    if (remaining <= 0) {
+      clearInterval(intervalId);   // 停止定时器
+      intervalId = null;
+      running = false;
+      startBtn.textContent = '▶';  // 按钮恢复为播放图标
+      beep();                      // 播放提示音
+      document.title = '⏰ 时间到！- 番茄钟';
+
+      /**
+       * 根据模式分别处理：
+       * - 工作模式结束：番茄数+1，显示完成提示
+       * - 休息模式结束：显示休息结束提示
+       */
+      if (mode === 'work') {
+        // ---- 工作模式完成 ----
+        sessions++;                    // 番茄计数 +1
+        countEl.textContent = sessions; // 更新数字显示
+        renderDots();                  // 重新渲染小圆点
+        showToast('🍅 番茄完成！休息一下吧~');
+
+        // 桌面通知（浏览器 Notification API）
+        // 权限状态有三种：granted(已授权) / denied(已拒绝) / default(未决定)
+        if (Notification.permission === 'granted') {
+          // 已授权：直接发送通知
+          new Notification('🍅 番茄完成！', { body: '一个番茄钟已完成，休息一下吧~' });
+        } else if (Notification.permission === 'default') {
+          // 未决定：请求用户授权
+          Notification.requestPermission();
+        }
+        // 如果是 'denied'（已拒绝），不执行任何操作
+      } else {
+        // ---- 休息模式完成 ----
+        showToast('☕ 休息结束，继续加油！');
+        if (Notification.permission === 'granted') {
+          new Notification('☕ 休息结束', { body: '回来继续专注吧！' });
+        }
+      }
+    }
+  }, 1000); // 每 1000 毫秒执行一次
+}
+
+/**
+ * pause() - 暂停计时
+ * 清除定时器，更新按钮和标题
+ */
+function pause() {
+  running = false;
+  clearInterval(intervalId);          // 清除 setInterval 定时器
+  intervalId = null;
+  startBtn.textContent = '▶';         // 按钮变回播放图标
+  document.title = '🍅 番茄钟 - 已暂停';
+}
+
+/**
+ * reset() - 重置当前计时
+ * 将剩余时间恢复到满值，但不改变模式
+ */
+function reset() {
+  if (running) {
+    pause();                           // 如果正在运行，先暂停
+  }
+  remaining = totalSeconds;            // 剩余时间重置为总时间
+  updateDisplay();                     // 刷新显示
+  document.title = '🍅 番茄钟';
+}
+
+/**
+ * skip() - 跳过当前计时，直接触发完成逻辑
+ * 相当于把 remaining 直接设为 0 并触发计时结束效果
+ */
+function skip() {
+  if (running) {
+    pause();                           // 先暂停
+  }
+  remaining = 0;
+  updateDisplay();
+  beep();                              // 播放提示音
+
+  // 与 start() 中的完成逻辑保持一致
+  if (mode === 'work') {
+    sessions++;
+    countEl.textContent = sessions;
+    renderDots();
+    showToast('🍅 番茄完成！休息一下吧~');
+  } else {
+    showToast('☕ 已跳过休息');
+  }
+}
+
+// ============================================================
+// 8. 番茄计数可视化 - 小圆点渲染
+// ============================================================
+
+/**
+ * renderDots() - 根据已完成的番茄数量渲染小圆点
+ *
+ * 每次 sessions 变化时调用：
+ * 1. 清空圆点容器
+ * 2. 循环创建 sessions 个红色实心圆点
+ *
+ * 每个圆点结构：<span class="dot done"></span>
+ * .dot 设置基础样式（大小、圆形），.done 设置红色背景
+ */
+function renderDots() {
+  dotsEl.innerHTML = '';               // 清空所有旧圆点
+  for (let i = 0; i < sessions; i++) {
+    const dot = document.createElement('span');  // 创建 span 元素
+    dot.className = 'dot done';                  // 添加 dot 和 done 两个类
+    dotsEl.appendChild(dot);                     // 添加到容器中
+  }
+}
+
+// ============================================================
+// 9. 键盘快捷键
+// ============================================================
+
+/**
+ * 全局键盘事件监听
+ *
+ * e.code 使用物理键位标识（与键盘布局无关）：
+ * - Space: 空格键
+ * - KeyR: R 键
+ * - Digit1/2/3: 数字键 1/2/3（主键盘区）
+ *
+ * e.preventDefault() 阻止空格键的默认行为（页面滚动）
+ */
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') {
+    e.preventDefault();    // 阻止空格键默认的页面滚动行为
+    toggle();              // 切换 开始/暂停
+  } else if (e.code === 'KeyR') {
+    reset();               // 重置计时
+  } else if (e.code === 'Digit1') {
+    setMode('work');       // 切换到工作模式
+  } else if (e.code === 'Digit2') {
+    setMode('shortBreak'); // 切换到短休息模式
+  } else if (e.code === 'Digit3') {
+    setMode('longBreak');  // 切换到长休息模式
+  }
+});
+
+// ============================================================
+// 10. 初始化
+// 页面加载完成后执行
+// ============================================================
+updateDisplay();   // 初始显示时间（如 "25:00"）
+renderDots();      // 初始渲染小圆点（sessions=0，所以是空的）
+
+</script>
+</body>
+</html>
